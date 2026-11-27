@@ -829,7 +829,7 @@
       else b.textContent = `Reiniciar cambios manuales (${n} ${n === 1 ? 'día' : 'días'})`;
     }
     function clearOvertime() {
-      if (!Object.keys(state.overtime).length && !Object.keys(state.overrides).length) return;
+      if (!Object.keys(state.overtime).length && !Object.keys(state.overrides).length && !Object.keys(state.custom || {}).length) return;
       if (!otConfirm) {
         otConfirm = true;
         updateClearOTBtn();
