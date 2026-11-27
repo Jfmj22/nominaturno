@@ -211,7 +211,7 @@
         <div class="cal-grid" id="calHeaders"></div>
         <div class="cal-grid" id="calGrid"></div>
         <button class="btn" id="btnClearOT" onclick="clearOvertime()" style="width:100%; margin-top:14px;">Reiniciar cambios manuales</button>
-        <div class="sub" style="text-align:center; margin-top:6px;">Quita las permutas de turno y las horas extras de todos los meses, y vuelve al ciclo normal.</div>
+        <div class="sub" style="text-align:center; margin-top:6px;">Quita las permutas, los horarios reales y las horas extras de todos los meses, y vuelve al ciclo normal.</div>
       </div>
     </section>
 
@@ -440,8 +440,24 @@
           <option value="O">Descanso (O)</option>
         </select>
       </div>
-      <div class="field"><label>Horas Extras Diurnas (6 a. m. – 7 p. m.)</label><input type="number" step="0.5" min="0" id="dayOtDay" /></div>
-      <div class="field"><label>Horas Extras Nocturnas (7 p. m. – 6 a. m.)</label><input type="number" step="0.5" min="0" id="dayOtNight" /></div>
+      <div class="field">
+        <label>Horario real del turno (opcional)</label>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+          <button type="button" class="btn" onclick="presetCustom('06:00','18:00',1)">12 h Día</button>
+          <button type="button" class="btn" onclick="presetCustom('18:00','06:00',1)">12 h Noche</button>
+          <button type="button" class="btn" onclick="presetCustom('','',0)">Quitar horario</button>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
+          <div><div class="sub" style="margin-bottom:3px;">Entrada</div><input type="time" id="dayCusStart" oninput="previewCustom()" /></div>
+          <div><div class="sub" style="margin-bottom:3px;">Salida</div><input type="time" id="dayCusEnd" oninput="previewCustom()" /></div>
+          <div><div class="sub" style="margin-bottom:3px; white-space:nowrap;">Comida</div><input type="number" step="0.5" min="0" id="dayCusMeal" oninput="previewCustom()" /></div>
+        </div>
+        <div id="dayCusPreview" class="sub" style="margin-top:8px; line-height:1.45;"></div>
+      </div>
+      <div id="dayManualOt">
+        <div class="field"><label>Horas Extras Diurnas (6 a. m. – 7 p. m.)</label><input type="number" step="0.5" min="0" id="dayOtDay" /></div>
+        <div class="field"><label>Horas Extras Nocturnas (7 p. m. – 6 a. m.)</label><input type="number" step="0.5" min="0" id="dayOtNight" /></div>
+      </div>
       <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:12px;">
         <button class="btn" onclick="closeDayModal()">Cerrar</button>
         <button class="btn btn-green" onclick="saveDayEdit()">Aplicar</button>
@@ -523,7 +539,8 @@
       viewMonth: 10,
       viewQ: 2,
       overrides: {},
-      overtime: {}
+      overtime: {},
+      custom: {}
     };
 
     const _saved = store.get('nominaturno_pro_v1');
@@ -561,8 +578,42 @@
       return CYCLE_28[getCycleIndex(d, crewIdx)];
     }
 
+    // Turno con horario real: se calcula minuto a minuto.
+    // Las primeras 8 h son jornada ordinaria; la comida se descuenta justo antes de las extras;
+    // lo que sobra son extras. Cada minuto se clasifica por la hora del reloj (nocturna 7 p. m.–6 a. m.)
+    // y por el día del calendario en que cae (ordinario o dominical/festivo).
+    function hhmmToMin(t) { const [h, m] = String(t).split(':').map(Number); return (h || 0) * 60 + (m || 0); }
+    function calcCustomHours(d, c) {
+      const sMin = hhmmToMin(c.start);
+      let eMin = hhmmToMin(c.end);
+      if (eMin <= sMin) eMin += 1440;
+      const total = eMin - sMin;
+      const meal = Math.max(0, Math.round((Number(c.meal) || 0) * 60));
+      const ordEnd = sMin + Math.min(480, Math.max(0, total - meal));
+      const mealEnd = Math.min(eMin, ordEnd + meal);
+      const m = { rn: 0, dfd: 0, dfn: 0, ord: 0, hed: 0, hen: 0, hedf: 0, hedfn: 0 };
+      const holCache = {};
+      const isHol = off => (off in holCache) ? holCache[off] : (holCache[off] = isSundayOrHoliday(new Date(d.getFullYear(), d.getMonth(), d.getDate() + off)));
+      for (let t = sMin; t < eMin; t++) {
+        if (t >= ordEnd && t < mealEnd) continue;
+        const clock = t % 1440, hol = isHol(Math.floor(t / 1440));
+        const night = clock >= 19 * 60 || clock < 6 * 60;
+        if (t < ordEnd) {
+          m.ord++;
+          if (hol) { if (night) m.dfn++; else m.dfd++; } else if (night) m.rn++;
+        } else {
+          if (hol) { if (night) m.hedfn++; else m.hedf++; } else { if (night) m.hen++; else m.hed++; }
+        }
+      }
+      const h = x => Math.round(x / 60 * 100) / 100;
+      return { rn: h(m.rn), dfd: h(m.dfd), dfn: h(m.dfn), hed: h(m.hed), hen: h(m.hen), hedf: h(m.hedf), hedfn: h(m.hedfn),
+               ord: h(m.ord), ext: h(m.hed + m.hen + m.hedf + m.hedfn), meal: h(mealEnd - ordEnd), total: h(total), custom: true };
+    }
+
     function calcDaySurcharges(d, shift) {
       const holToday = isSundayOrHoliday(d);
+      const cus = state.custom && state.custom[toIso(d)];
+      if (cus) return { ...calcCustomHours(d, cus), holToday };
       const nextD = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
       const holNext = isSundayOrHoliday(nextD);
       let rn = 0, dfd = 0, dfn = 0;
@@ -746,10 +797,18 @@
         if (s.rn) tags.push(`${s.rn}RN`);
         if (s.dfd) tags.push(`${s.dfd}DFD`);
         if (s.dfn) tags.push(`${s.dfn}DFN`);
+        let shLbl = sh, shCls = sh, offCls = sh === 'O';
+        if (s.custom) {
+          const c = state.custom[iso], st = hhmmToMin(c.start);
+          shCls = (st >= 18 * 60 || st < 4 * 60) ? 'N' : 'D';
+          shLbl = `${shCls} ${Math.round(s.total)}h`;
+          offCls = false;
+          if (s.ext) tags.push(`${s.ext}HE`);
+        }
         cells += `
-          <div class="cal-cell ${s.holToday ? 'holiday' : ''} ${sh === 'O' ? 'off' : ''}" onclick="openDayModal('${iso}')">
+          <div class="cal-cell ${s.holToday ? 'holiday' : ''} ${offCls ? 'off' : ''}" onclick="openDayModal('${iso}')">
             <div class="cal-day">${day}</div>
-            <div class="cal-shift b-${sh}" style="border-radius:6px; padding:1px 0;">${sh}</div>
+            <div class="cal-shift b-${shCls}" style="border-radius:6px; padding:1px 0;">${shLbl}</div>
             <div class="cal-rec">${tags.join(' ') || '&nbsp;'}</div>
           </div>`;
       }
@@ -761,7 +820,7 @@
     function updateClearOTBtn() {
       const b = document.getElementById('btnClearOT');
       if (!b) return;
-      const n = new Set([...Object.keys(state.overtime), ...Object.keys(state.overrides)]).size;
+      const n = new Set([...Object.keys(state.overtime), ...Object.keys(state.overrides), ...Object.keys(state.custom || {})]).size;
       b.disabled = n === 0;
       b.style.opacity = n === 0 ? '0.5' : '1';
       if (n === 0) { otConfirm = false; b.textContent = 'Sin cambios manuales'; }
@@ -780,6 +839,7 @@
       otConfirm = false;
       clearTimeout(otTimer);
       state.overtime = {};
+      state.custom = {};
       state.overrides = {};
       persist(); renderAll();
     }
@@ -902,6 +962,11 @@
       const ot = state.overtime[iso] || { d: 0, n: 0 };
       document.getElementById('dayOtDay').value = ot.d || 0;
       document.getElementById('dayOtNight').value = ot.n || 0;
+      const cus = (state.custom || {})[iso];
+      document.getElementById('dayCusStart').value = cus ? cus.start : '';
+      document.getElementById('dayCusEnd').value = cus ? cus.end : '';
+      document.getElementById('dayCusMeal').value = cus ? cus.meal : 0;
+      previewCustom();
       document.getElementById('dayModal').classList.add('open');
     }
     function closeDayModal() { document.getElementById('dayModal').classList.remove('open'); }
@@ -911,7 +976,42 @@
       const d = Number(document.getElementById('dayOtDay').value) || 0;
       const n = Number(document.getElementById('dayOtNight').value) || 0;
       if (d > 0 || n > 0) state.overtime[editingIso] = { d, n }; else delete state.overtime[editingIso];
+      if (!state.custom) state.custom = {};
+      const cs = document.getElementById('dayCusStart').value, ce = document.getElementById('dayCusEnd').value;
+      if (cs && ce && cs !== ce) {
+        state.custom[editingIso] = { start: cs, end: ce, meal: Math.max(0, Number(document.getElementById('dayCusMeal').value) || 0) };
+        delete state.overtime[editingIso];
+      } else delete state.custom[editingIso];
       persist(); closeDayModal(); renderAll();
+    }
+    function presetCustom(a, b, meal) {
+      document.getElementById('dayCusStart').value = a;
+      document.getElementById('dayCusEnd').value = b;
+      document.getElementById('dayCusMeal').value = meal;
+      previewCustom();
+    }
+    function previewCustom() {
+      const cs = document.getElementById('dayCusStart').value, ce = document.getElementById('dayCusEnd').value;
+      const box = document.getElementById('dayCusPreview');
+      const manual = document.getElementById('dayManualOt');
+      if (!(cs && ce && cs !== ce) || !editingIso) {
+        box.textContent = 'Usa los botones o escribe entrada y salida si el turno no fue el normal (por ejemplo, de 12 horas).';
+        manual.style.display = 'block';
+        return;
+      }
+      manual.style.display = 'none';
+      const r = calcCustomHours(parseIso(editingIso), { start: cs, end: ce, meal: document.getElementById('dayCusMeal').value });
+      const parts = (list) => list.filter(x => x[0]).map(x => `${x[0]} h ${x[1]}`).join(', ');
+      const ordTxt = parts([[r.rn, 'rec. nocturno'], [r.dfd, 'dominical diurna'], [r.dfn, 'dominical nocturna']]);
+      const extTxt = parts([[r.hed, 'extra diurna'], [r.hen, 'extra nocturna'], [r.hedf, 'extra diurna dominical'], [r.hedfn, 'extra nocturna dominical']]);
+      box.innerHTML = '';
+      const lines = [
+        `Turno de ${r.total} h · Jornada: ${r.ord} h${ordTxt ? ' (' + ordTxt + ')' : ''}`,
+        r.meal ? `Comida: ${r.meal} h sin pago (se descuenta justo antes de las extras)` : 'Sin descuento de comida',
+        `Extras: ${r.ext} h${extTxt ? ' (' + extTxt + ')' : ''}`,
+        'Las extras se calculan solas con este horario.'
+      ];
+      lines.forEach(t => { const dv = document.createElement('div'); dv.textContent = t; box.appendChild(dv); });
     }
 
     function exportCSV() {
