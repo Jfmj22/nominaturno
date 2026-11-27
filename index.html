@@ -1032,17 +1032,33 @@
       }
       manual.style.display = 'none';
       const r = calcCustomHours(parseIso(editingIso), { start: cs, end: ce, meal: document.getElementById('dayCusMeal').value, ext: document.getElementById('dayCusExt').value });
-      const parts = (list) => list.filter(x => x[0]).map(x => `${x[0]} h ${x[1]}`).join(', ');
-      const ordTxt = parts([[r.rn, 'rec. nocturno'], [r.dfd, 'dominical diurna'], [r.dfn, 'dominical nocturna']]);
-      const extTxt = parts([[r.hed, 'extra diurna'], [r.hen, 'extra nocturna'], [r.hedf, 'extra diurna dominical'], [r.hedfn, 'extra nocturna dominical']]);
+      const normal = Math.round((r.ord - r.rn - r.dfd - r.dfn) * 100) / 100;
+      const rowsP = [
+        ['Horas normales (sin recargo)', normal],
+        ['Recargo nocturno', r.rn],
+        ['Dominical diurno', r.dfd],
+        ['Dominical nocturno', r.dfn],
+        ['Extra diurna', r.hed],
+        ['Extra nocturna', r.hen],
+        ['Extra diurna dominical', r.hedf],
+        ['Extra nocturna dominical', r.hedfn],
+        ['Comida sin pago', r.meal],
+      ].filter(x => x[1] > 0);
       box.innerHTML = '';
-      const lines = [
-        `Turno de ${r.total} h · Jornada: ${r.ord} h${ordTxt ? ' (' + ordTxt + ')' : ''}`,
-        r.meal ? `Comida: ${r.meal} h sin pago (justo antes de las extras)` : 'Comida: no se descuenta (se paga)',
-        `Extras: ${r.ext} h${extTxt ? ' (' + extTxt + ')' : ''}`,
-        'Las extras se calculan solas con este horario.'
-      ];
-      lines.forEach(t => { const dv = document.createElement('div'); dv.textContent = t; box.appendChild(dv); });
+      const head = document.createElement('div');
+      head.textContent = `Turno de ${r.total} h:`;
+      head.style.marginBottom = '2px';
+      box.appendChild(head);
+      rowsP.forEach(([lbl, h]) => {
+        const dv = document.createElement('div');
+        dv.append(`• ${lbl}: `);
+        const b = document.createElement('strong');
+        b.textContent = `${h} h`;
+        b.style.color = 'var(--text, #e5e7eb)';
+        dv.appendChild(b);
+        box.appendChild(dv);
+      });
+      if (!r.meal) { const dv = document.createElement('div'); dv.textContent = '• Comida: se paga (no se descuenta)'; box.appendChild(dv); }
     }
 
     function exportCSV() {
